@@ -64,7 +64,7 @@ restodesk-pos/
 
 1. **Clone the repository**:
    ```bash
-   git clone [https://github.com/SyukronJR/restodesk-pos.git](https://github.com/SyukronJR/restodesk-pos.git)
+   git clone https://github.com/SyukronJR/restodesk-pos.git
    cd restodesk-pos
    ```
 2. **Install dependencies**:
