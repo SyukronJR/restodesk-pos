@@ -14,6 +14,7 @@ import {
   Plus,
   ShoppingBag,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 
@@ -24,7 +25,8 @@ const poppins = Poppins({
 });
 
 const OUTLET_ID = "11111111-1111-1111-1111-111111111111";
-const PAYMENT_METHODS: PaymentMethod[] = ["QRIS", "EWALLET", "CASH"];
+const PAYMENT_METHODS: PaymentMethod[] = ["QRIS", "CASH"];
+const QRIS_IMAGE = "/images/qris-outlet.webp";
 
 const LOGO_IMAGE = "/images/logo-restodesk-kompres.webp";
 const DEFAULT_MENU_IMAGE = "/images/butter-croissant-kompres.webp";
@@ -162,6 +164,7 @@ function QrOrderContent() {
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [orderPanelOpen, setOrderPanelOpen] = useState(true);
   const [cartOpen, setCartOpen] = useState(false);
 
@@ -169,9 +172,16 @@ function QrOrderContent() {
   const [customerName, setCustomerName] = useState("");
   const [nameError, setNameError] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("QRIS");
+  const [lastPaymentMethod, setLastPaymentMethod] =
+    useState<PaymentMethod>("QRIS");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [orderId, setOrderId] = useState<string | null>(null);
+
+  const [qrisModalOpen, setQrisModalOpen] = useState(false);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofPreview, setProofPreview] = useState<string | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
 
   useEffect(() => {
     async function load() {
@@ -279,6 +289,24 @@ function QrOrderContent() {
     );
   }
 
+  function handleProofChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      setProofError("File harus berupa gambar (JPG, PNG, atau WebP).");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setProofError("Ukuran gambar maksimal 5 MB.");
+      return;
+    }
+
+    setProofError(null);
+    setProofFile(file);
+    setProofPreview(URL.createObjectURL(file));
+  }
+
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
   const subtotal = cart.reduce(
     (sum, item) => sum + item.menu.price * item.quantity,
@@ -286,22 +314,9 @@ function QrOrderContent() {
   );
   const isNameValid = customerName.trim().length > 0;
 
-  async function handleSubmit() {
+  async function submitOrderToDatabase(proofUrl: string | null) {
     if (!table || cart.length === 0) return;
 
-    if (!customerName.trim()) {
-      setNameError("Silakan isi nama kamu terlebih dahulu sebelum memesan.");
-      if (window.innerWidth >= 1024) {
-        setOrderPanelOpen(true);
-        setTimeout(() => nameInputRef.current?.focus(), 50);
-      } else {
-        setCartOpen(true);
-        setTimeout(() => mobileNameInputRef.current?.focus(), 50);
-      }
-      return;
-    }
-
-    setNameError(null);
     setSubmitting(true);
     setError(null);
 
@@ -319,6 +334,7 @@ function QrOrderContent() {
         p_customer_name: customerName.trim(),
         p_payment_method: paymentMethod,
         p_items: payload,
+        p_payment_proof_url: proofUrl,
       },
     );
 
@@ -329,10 +345,73 @@ function QrOrderContent() {
       return;
     }
 
+    setLastPaymentMethod(paymentMethod);
     setOrderId(String(data));
     setCart([]);
     setCustomerName("");
     setCartOpen(false);
+    setQrisModalOpen(false);
+    setProofFile(null);
+    setProofPreview(null);
+  }
+
+  async function handleSubmit() {
+    if (!table || cart.length === 0) return;
+
+    if (!customerName.trim()) {
+      setNameError("Silakan isi nama kamu terlebih dahulu sebelum memesan.");
+      if (window.innerWidth >= 1024) {
+        setOrderPanelOpen(true);
+        setTimeout(() => nameInputRef.current?.focus(), 50);
+      } else {
+        setCartOpen(true);
+        setTimeout(() => mobileNameInputRef.current?.focus(), 50);
+      }
+      return;
+    }
+
+    setNameError(null);
+
+    if (paymentMethod === "QRIS") {
+      setCartOpen(false);
+      setProofError(null);
+      setQrisModalOpen(true);
+      return;
+    }
+
+    await submitOrderToDatabase(null);
+  }
+
+  async function handleConfirmQrisOrder() {
+    if (!proofFile) {
+      setProofError("Silakan upload bukti pembayaran terlebih dahulu.");
+      return;
+    }
+
+    setSubmitting(true);
+    setProofError(null);
+
+    const ext = proofFile.name.split(".").pop() || "jpg";
+    const filePath = `${tableCode}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("payment-proofs")
+      .upload(filePath, proofFile, {
+        cacheControl: "3600",
+        upsert: false,
+      });
+
+    if (uploadError) {
+      setSubmitting(false);
+      setProofError(`Gagal upload bukti: ${uploadError.message}`);
+      return;
+    }
+
+    const { data: publicUrlData } = supabase.storage
+      .from("payment-proofs")
+      .getPublicUrl(filePath);
+
+    await submitOrderToDatabase(publicUrlData.publicUrl);
   }
 
   if (loading) {
@@ -368,10 +447,12 @@ function QrOrderContent() {
             </p>
           </div>
           <p className="text-xs text-[#6B766C] leading-relaxed">
-            Tiket sudah diteruskan ke dapur dan stok bahan baku diproses secara
-            atomik.
+            {lastPaymentMethod === "CASH"
+              ? "Orderan Anda sudah masuk. Segera lakukan pembayaran tunai ke kasir supaya pesanan dapat diproses."
+              : "Orderan dan bukti QRIS Anda sudah masuk. Pesanan Anda sedang diproses, silakan menunggu."}
           </p>
           <button
+            type="button"
             onClick={() => setOrderId(null)}
             className="w-full rounded-lg bg-[#5F7E63] text-white py-2.5 text-xs font-semibold uppercase tracking-[0.12em] hover:bg-[#4F6C53] transition-colors"
           >
@@ -386,10 +467,10 @@ function QrOrderContent() {
     <div
       className={`${poppins.className} min-h-screen bg-[#FAF8F4] text-[#232A24] flex flex-col md:flex-row`}
     >
-      {/* Left Sidebar — Sage Cerah (Collapsible) */}
+      {/* Left Sidebar — Desktop Only (tidak berubah) */}
       {sidebarOpen && (
-        <aside className="w-full md:w-64 shrink-0 bg-[#5F7E63] text-[#F9FBF8] md:sticky md:top-0 md:h-screen flex flex-col justify-between border-b md:border-b-0 md:border-r border-[#232A24]/10 transition-all">
-          <div className="p-5 md:p-6 space-y-6">
+        <aside className="hidden md:flex w-64 shrink-0 bg-[#5F7E63] text-[#F9FBF8] sticky top-0 h-screen flex-col justify-between border-r border-[#232A24]/10 transition-all">
+          <div className="p-6 space-y-6">
             <div className="flex items-center justify-between gap-2 border-b border-white/20 pb-4">
               <div className="flex items-center gap-3">
                 <div className="w-11 h-11 rounded-lg bg-white p-1.5 flex items-center justify-center shrink-0 shadow-2xs">
@@ -461,7 +542,7 @@ function QrOrderContent() {
             </nav>
           </div>
 
-          <div className="hidden md:block p-6 border-t border-white/20 text-[11px] text-[#E6EFE7] space-y-1">
+          <div className="p-6 border-t border-white/20 text-[11px] text-[#E6EFE7] space-y-1">
             <div className="flex items-center justify-between">
               <span>Status Meja</span>
               <span className="font-semibold text-white">
@@ -475,15 +556,124 @@ function QrOrderContent() {
         </aside>
       )}
 
+      {/* Mobile Drawer Sidebar (khusus mobile) */}
+      {mobileMenuOpen && (
+        <div className="md:hidden fixed inset-0 z-40 flex">
+          <div
+            className="fixed inset-0 bg-[#232A24]/45"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 w-72 max-w-[82vw] h-full bg-[#5F7E63] text-[#F9FBF8] flex flex-col justify-between shadow-xl">
+            <div className="p-5 space-y-6 overflow-y-auto">
+              <div className="flex items-center justify-between gap-2 border-b border-white/20 pb-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-lg bg-white p-1.5 flex items-center justify-center shrink-0">
+                    <img
+                      src={LOGO_IMAGE}
+                      alt="Logo RestoDesk"
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                  <div>
+                    <p className="text-base font-bold leading-tight text-white">
+                      RestoDesk
+                    </p>
+                    <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-[#E6EFE7]">
+                      Meja {table?.table_code ?? tableCode}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-1.5 rounded-md text-white/80 hover:text-white hover:bg-white/15 transition-colors"
+                  aria-label="Tutup menu kategori"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <nav aria-label="Kategori Menu Mobile" className="space-y-1">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#DCE8DD] mb-2">
+                  {mainGroup === "FOOD"
+                    ? "Kategori Makanan"
+                    : mainGroup === "DRINKS"
+                      ? "Kategori Minuman"
+                      : "Semua Bagian"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSubId(null);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`w-full text-left rounded-md px-3 py-2.5 text-sm transition-colors ${
+                    activeSubId === null
+                      ? "bg-white/20 text-white font-semibold border-l-2 border-[#F7E8B4]"
+                      : "text-[#EDF4EE] font-normal hover:text-white hover:bg-white/10"
+                  }`}
+                >
+                  Tampilkan Semua
+                </button>
+                {visibleSubNav.map((sub) => {
+                  const active = activeSubId === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => {
+                        setMainGroup(sub.group);
+                        setActiveSubId(sub.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full text-left rounded-md px-3 py-2.5 text-sm transition-colors ${
+                        active
+                          ? "bg-white/20 text-white font-semibold border-l-2 border-[#F7E8B4]"
+                          : "text-[#EDF4EE] font-normal hover:text-white hover:bg-white/10"
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            <div className="p-5 border-t border-white/20 text-[11px] text-[#E6EFE7] space-y-1">
+              <div className="flex items-center justify-between">
+                <span>Status Meja</span>
+                <span className="font-semibold text-white">
+                  {table ? "Aktif" : "Nonaktif"}
+                </span>
+              </div>
+              <p className="text-white/75">Self-Order Table Service</p>
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* Main Content */}
       <main className="flex-1 min-w-0 pb-28 lg:pb-12">
         <header className="sticky top-0 z-10 bg-[#FAF8F4]/95 backdrop-blur-sm border-b border-[#232A24]/10 px-5 md:px-8 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
+            {/* Hamburger button — mobile only */}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden inline-flex items-center justify-center rounded-lg border border-[#232A24]/15 bg-white p-2 text-[#232A24] hover:border-[#5F7E63] hover:text-[#4D6B51] transition-colors"
+              title="Buka Menu Kategori"
+              aria-label="Buka menu kategori"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            {/* Toggle sidebar button — desktop only */}
             {!sidebarOpen && (
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#232A24]/15 bg-white px-3 py-2 text-xs font-semibold text-[#232A24] hover:border-[#5F7E63] hover:text-[#4D6B51] transition-colors"
+                className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[#232A24]/15 bg-white px-3 py-2 text-xs font-semibold text-[#232A24] hover:border-[#5F7E63] hover:text-[#4D6B51] transition-colors"
                 title="Buka Sidebar Kategori"
                 aria-label="Buka sidebar kategori"
               >
@@ -547,7 +737,11 @@ function QrOrderContent() {
           </div>
         </header>
 
-        <div className="px-5 md:px-8 py-6 max-w-6xl space-y-8">
+        <div
+          className={`px-5 md:px-8 py-6 space-y-8 ${
+            !sidebarOpen && !orderPanelOpen ? "w-full" : "max-w-6xl"
+          }`}
+        >
           {error && (
             <div className="rounded-lg border border-[#B04B42]/35 bg-[#B04B42]/10 px-4 py-3 text-xs font-medium text-[#8A332C]">
               {error}
@@ -792,7 +986,7 @@ function QrOrderContent() {
                   <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5C675E]">
                     Metode Pembayaran
                   </p>
-                  <div className="grid grid-cols-3 gap-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
                     {PAYMENT_METHODS.map((method) => (
                       <button
                         key={method}
@@ -941,7 +1135,7 @@ function QrOrderContent() {
                 </li>
               ))}
             </ul>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               {PAYMENT_METHODS.map((method) => (
                 <button
                   key={method}
@@ -967,6 +1161,107 @@ function QrOrderContent() {
                 ? "Mengirim..."
                 : `Pesan · Rp ${subtotal.toLocaleString("id-ID")}`}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Pembayaran QRIS */}
+      {qrisModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#232A24]/55 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 space-y-4 shadow-xl border border-[#232A24]/10">
+            <div className="flex items-center justify-between border-b border-[#232A24]/10 pb-3">
+              <div>
+                <h2 className="text-base font-bold text-[#232A24]">
+                  Pembayaran QRIS
+                </h2>
+                <p className="text-[11px] text-[#6B766C]">
+                  Meja {table?.table_code ?? tableCode} · {customerName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrisModalOpen(false)}
+                disabled={submitting}
+                className="p-1.5 rounded-md text-[#5C675E] hover:bg-[#EFECE5]"
+                aria-label="Tutup modal QRIS"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-[#FAF8F4] border border-[#232A24]/10 p-4 flex flex-col items-center space-y-2">
+              <div className="w-48 h-48 rounded-lg overflow-hidden bg-white border border-[#232A24]/10 p-2 flex items-center justify-center">
+                <img
+                  src={QRIS_IMAGE}
+                  alt="QRIS Pembayaran RestoDesk"
+                  className="w-full h-full object-contain"
+                />
+              </div>
+              <p className="text-[11px] text-[#6B766C]">
+                Total yang harus dibayar
+              </p>
+              <p className="text-xl font-bold text-[#232A24] tabular-nums">
+                Rp {subtotal.toLocaleString("id-ID")}
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-[#5C675E]">
+                Upload Bukti Pembayaran{" "}
+                <span className="text-[#B04B42]">*</span>
+              </label>
+
+              <label className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#5F7E63]/50 bg-[#EFF5F0]/50 px-4 py-3 cursor-pointer hover:bg-[#EFF5F0] transition-colors">
+                {proofPreview ? (
+                  <img
+                    src={proofPreview}
+                    alt="Preview bukti pembayaran"
+                    className="max-h-32 rounded-lg object-contain"
+                  />
+                ) : (
+                  <>
+                    <Upload className="w-5 h-5 text-[#5F7E63]" />
+                    <span className="text-xs font-medium text-[#456349]">
+                      Pilih screenshot / foto bukti bayar
+                    </span>
+                    <span className="text-[10px] text-[#6B766C]">
+                      JPG, PNG, WebP (maks. 5 MB)
+                    </span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleProofChange}
+                />
+              </label>
+
+              {proofError && (
+                <p className="text-[11px] font-medium text-[#B04B42]">
+                  {proofError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setQrisModalOpen(false)}
+                className="flex-1 rounded-lg border border-[#232A24]/15 py-2.5 text-xs font-semibold text-[#4A554C] hover:bg-[#FAF8F4]"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={submitting || !proofFile}
+                onClick={handleConfirmQrisOrder}
+                className="flex-[1.6] rounded-lg bg-[#46634A] text-white py-2.5 text-xs font-semibold uppercase tracking-[0.08em] hover:bg-[#3A533E] disabled:opacity-40"
+              >
+                {submitting ? "Mengirim..." : "Kirim Pesanan"}
+              </button>
+            </div>
           </div>
         </div>
       )}
